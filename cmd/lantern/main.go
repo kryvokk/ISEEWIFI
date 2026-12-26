@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -59,6 +60,19 @@ func main() {
 		logo.Print(os.Stdout)
 	}
 
+	// --- Wi-Fi (необязательно): имя сети для TUI и IP-подсказка для Termux ---
+	// На Android 11+ netlink запрещён, и net.Interfaces() падает; тогда
+	// LocalTargets берёт IP из termux-wifi-connectioninfo (Termux:API).
+	wifi, wifiErr := termux.Wifi()
+	ssid := ""
+	var wifiIP net.IP
+	if wifiErr == nil {
+		ssid = wifi.SSID
+		if wifi.IP != "" {
+			wifiIP = net.ParseIP(strings.TrimSpace(wifi.IP))
+		}
+	}
+
 	// --- Цели сканирования --------------------------------------------------
 	var targets []string
 	var iface, subnet string
@@ -70,9 +84,9 @@ func main() {
 		}
 	} else {
 		var err error
-		targets, iface, subnet, err = scan.LocalTargets()
+		targets, iface, subnet, err = scan.LocalTargets(wifiIP)
 		if err != nil {
-			fatalf("не удалось определить сеть: %v\nУкажите цели вручную, например: -targets 192.168.1.0/24", err)
+			fatalf("не удалось определить сеть: %v\nУстанови Termux:API или укажи сеть вручную, например: -targets 192.168.1.0/24", err)
 		}
 	}
 
@@ -84,12 +98,6 @@ func main() {
 			fatalf("ошибка в -ports: %v", err)
 		}
 		ports = p
-	}
-
-	// --- Wi-Fi (необязательно): имя сети для заголовка TUI -----------------
-	ssid := ""
-	if wifi, err := termux.Wifi(); err == nil {
-		ssid = wifi.SSID
 	}
 
 	// --- Настройки сканера ----------------------------------------------------

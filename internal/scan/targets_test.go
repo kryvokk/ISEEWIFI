@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"net"
 	"reflect"
 	"testing"
 )
@@ -46,6 +47,49 @@ func TestParseTargets(t *testing.T) {
 	for _, bad := range []string{"", "999.1.1.1", "192.168.1.0/16", "10.0.0.0/8"} {
 		if _, err := ParseTargets(bad); err == nil {
 			t.Errorf("для %q ожидали ошибку, но её нет", bad)
+		}
+	}
+}
+
+// TestUsablePrivateIPv4 проверяет фильтр адресов для запасного определения
+// сети в Termux: приватные IPv4 подходят, публичные/loopback/link-local — нет.
+func TestUsablePrivateIPv4(t *testing.T) {
+	good := []string{"192.168.1.5", "10.0.0.7", "172.16.5.4"}
+	for _, s := range good {
+		if ip := usablePrivateIPv4(net.ParseIP(s)); ip == nil {
+			t.Errorf("адрес %s должен подходить", s)
+		}
+	}
+	bad := []string{"8.8.8.8", "127.0.0.1", "169.254.1.2", "0.0.0.0", "::1", "fe80::1", "", "100.64.0.1"}
+	for _, s := range bad {
+		if ip := usablePrivateIPv4(net.ParseIP(s)); ip != nil {
+			t.Errorf("адрес %q не должен подходить, получили %v", s, ip)
+		}
+	}
+}
+
+// TestTargetsFromIPv4 проверяет запасной путь построения /24 по одному IP:
+// 253 цели, свой адрес исключён, крайние .1 и .254 на месте, подпись подсети верная.
+func TestTargetsFromIPv4(t *testing.T) {
+	ips, iface, subnet, err := targetsFromIPv4(net.ParseIP("192.168.1.5"), "wlan0")
+	if err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+	if iface != "wlan0" {
+		t.Errorf("iface = %q, хотели wlan0", iface)
+	}
+	if subnet != "192.168.1.0/24 (192.168.1.5/24)" {
+		t.Errorf("subnet = %q", subnet)
+	}
+	if len(ips) != 253 {
+		t.Fatalf("ожидали 253 цели, получили %d", len(ips))
+	}
+	if ips[0] != "192.168.1.1" || ips[len(ips)-1] != "192.168.1.254" {
+		t.Errorf("края диапазона неверные: %s .. %s", ips[0], ips[len(ips)-1])
+	}
+	for _, ip := range ips {
+		if ip == "192.168.1.5" {
+			t.Errorf("свой адрес 192.168.1.5 попал в цели")
 		}
 	}
 }

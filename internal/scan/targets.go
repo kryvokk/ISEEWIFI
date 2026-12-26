@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // DefaultPorts — курируемый список портов, которые чаще всего встречаются
@@ -159,7 +161,44 @@ func ParseTargets(spec string) ([]string, error) {
 
 // LocalTargets определяет адреса для сканирования по сетевым интерфейсам телефона.
 // Возвращает список IP (своя машина исключена), имя интерфейса и подсеть для заголовка TUI.
-func LocalTargets() (ips []string, iface, subnet string, err error) {
+//
+// hintIP — необязательная подсказка: IP из Termux:API (termux-wifi-connectioninfo),
+// которую main получает при чтении имени Wi-Fi. На Android 11+ обычный способ
+// (net.Interfaces → netlink) запрещён SELinux, поэтому подсказка становится
+// основным запасным путём. Можно передать nil.
+func LocalTargets(hintIP net.IP) (ips []string, iface, subnet string, err error) {
+	ips, iface, subnet, netErr := localTargetsFromInterfaces()
+	if netErr == nil {
+		return ips, iface, subnet, nil
+	}
+
+	// --- Запасные пути для Termux / Android 11+ -----------------------------
+	// Здесь netlink уже недоступен («route ip+net: netlinkrib: permission denied»),
+	// поэтому узнаём свой IP другими способами. Маска сети в этих случаях
+	// неизвестна — считаем её /24, как и в основном пути.
+
+	// 1) IP из termux-wifi-connectioninfo (Termux:API) — самый надёжный путь.
+	if ip4 := usablePrivateIPv4(hintIP); ip4 != nil {
+		return targetsFromIPv4(ip4, "wlan0")
+	}
+
+	// 2) Свойство Android getprop (на старых версиях ещё заполняется DHCP-клиентом).
+	if ip4 := localIPFromGetprop(); ip4 != nil {
+		return targetsFromIPv4(ip4, "wlan0")
+	}
+
+	// 3) UDP-«подключение» к внешнему адресу: пакеты не отправляются,
+	//    но ядро выбирает исходящий интерфейс, и getsockname отдаёт наш IP.
+	if ip4 := localIPFromUDP(); ip4 != nil {
+		return targetsFromIPv4(ip4, "wlan0")
+	}
+
+	return nil, "", "", fmt.Errorf("%w; запасные способы (Termux:API, getprop, UDP) тоже не дали IP", netErr)
+}
+
+// localTargetsFromInterfaces — обычный путь через net.Interfaces (Linux/ПК,
+// Android до 11): выбираем поднятый приватный IPv4-интерфейс и сканируем /24.
+func localTargetsFromInterfaces() (ips []string, iface, subnet string, err error) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil, "", "", err
@@ -221,18 +260,73 @@ func LocalTargets() (ips []string, iface, subnet string, err error) {
 
 	// Сканируем только /24 вокруг своего адреса, даже если маска сети шире (/16):
 	// полный /16 — это 65 534 адреса, на телефоне это слишком долго.
+	ips, _, subnet = targets24(chosen.ip)
+	return ips, chosen.name, fmt.Sprintf("%s (%s)", subnet, chosen.subnet), nil
+}
+
+// usablePrivateIPv4 отбирает адрес, который имеет смысл сканировать:
+// только приватный IPv4 (10/8, 172.16/12, 192.168/16), не loopback,
+// не link-local (169.254/16) и не 0.0.0.0. Иначе возвращает nil.
+func usablePrivateIPv4(ip net.IP) net.IP {
+	ip4 := ip.To4()
+	if ip4 == nil || !ip4.IsPrivate() || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsUnspecified() {
+		return nil
+	}
+	return ip4
+}
+
+// targetsFromIPv4 строит список из 253 адресов /24 вокруг своего IP (сам IP исключён).
+// subnetLabel — строка вида "192.168.1.5/24" для заголовка TUI; маска предполагается /24.
+func targetsFromIPv4(ip4 net.IP, iface string) ([]string, string, string, error) {
+	ips, subnet, short := targets24(ip4)
+	return ips, iface, fmt.Sprintf("%s (%s)", subnet, short), nil
+}
+
+// targets24 — общий код для обоих путей: перечисляет хосты 1..254 в /24,
+// в котором находится ip4, пропуская сам ip4. Возвращает список, сеть
+// ("192.168.1.0/24") и компактную запись своего адреса ("192.168.1.5/24").
+func targets24(ip4 net.IP) (ips []string, net24, short string) {
 	mask := net.CIDRMask(24, 32)
-	net24 := &net.IPNet{IP: chosen.ip.Mask(mask), Mask: mask}
+	network := &net.IPNet{IP: ip4.Mask(mask), Mask: mask}
+	ips = make([]string, 0, 253)
 	for i := 1; i <= 254; i++ {
 		ip := make(net.IP, 4)
-		copy(ip, net24.IP.To4())
+		copy(ip, network.IP.To4())
 		ip[3] = byte(i)
-		if ip.Equal(chosen.ip) {
+		if ip.Equal(ip4) {
 			continue // себя не сканируем
 		}
 		ips = append(ips, ip.String())
 	}
-	return ips, chosen.name, fmt.Sprintf("%s (%s)", net24.String(), chosen.subnet), nil
+	return ips, network.String(), fmt.Sprintf("%s/24", ip4.To4().String())
+}
+
+// localIPFromGetprop спрашивает у Android свой Wi-Fi IP через getprop.
+// На Android 10+ свойство часто пустое или скрыто — тогда вернём nil.
+func localIPFromGetprop() net.IP {
+	ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "getprop", "dhcp.wlan0.ipaddress").Output()
+	if err != nil {
+		return nil
+	}
+	return usablePrivateIPv4(net.ParseIP(strings.TrimSpace(string(out))))
+}
+
+// localIPFromUDP определяет свой исходящий IP без netlink: UDP-сокет
+// «подключается» к внешнему адресу (connect для UDP не шлёт пакетов),
+// после чего LocalAddr() возвращает адрес, выбранный ядром для маршрута.
+func localIPFromUDP() net.IP {
+	conn, err := net.DialTimeout("udp4", "8.8.8.8:53", 700*time.Millisecond)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	udpAddr, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		return nil
+	}
+	return usablePrivateIPv4(udpAddr.IP)
 }
 
 // LoadARP читает таблицу ARP, чтобы сопоставить IP и MAC-адреса.
