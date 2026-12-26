@@ -2,10 +2,12 @@ package scan
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -22,7 +24,8 @@ type Options struct {
 	Timeout       time.Duration // таймаут одной TCP-проверки
 	BannerTimeout time.Duration // таймаут получения баннера / HTTP / TLS
 	GrabBanners   bool          // собирать ли баннеры и TLS-информацию
-	Discovery     bool          // запускать ли mDNS/SSDP-разведку
+	Discovery     bool          // запускать ли mDNS/SSDP/NetBIOS-разведку
+	Ping          bool          // пинговать ли цели по ICMP (живые хосты без портов)
 }
 
 // Scanner выполняет один проход сканирования.
@@ -30,8 +33,9 @@ type Scanner struct {
 	opts Options
 	out  chan<- model.Event
 
-	probesDone atomic.Int64 // счётчик завершённых проверок (атомарный — пишут много горутин)
-	arp        map[string]string
+	probesDone atomic.Int64      // счётчик завершённых проверок (атомарный — пишут много горутин)
+	arp        map[string]string // IP → MAC из таблицы ARP (может быть пустой)
+	alive      sync.Map          // IP → struct{}: чтобы не слать EventHostAlive дважды
 }
 
 // New создаёт сканер. События уходят в канал out; закрывать его должен
@@ -47,6 +51,19 @@ func (s *Scanner) emit(ctx context.Context, ev model.Event) {
 	case s.out <- ev:
 	case <-ctx.Done():
 	}
+}
+
+// markAlive сообщает TUI, что хост в сети, ровно один раз за скан.
+// Вызывается из разных горутин (ping-разведка и TCP-пробы), поэтому sync.Map.
+func (s *Scanner) markAlive(ctx context.Context, ip string) {
+	if _, loaded := s.alive.LoadOrStore(ip, struct{}{}); loaded {
+		return
+	}
+	s.emit(ctx, model.Event{
+		Kind: model.EventHostAlive,
+		IP:   ip,
+		MAC:  s.arp[ip],
+	})
 }
 
 // Run запускает полное сканирование и блокируется до его завершения.
@@ -81,14 +98,14 @@ func (s *Scanner) Run(ctx context.Context) {
 		s.progressLoop(ctx, total, stopTicker)
 	}()
 
-	// mDNS/SSDP-разведка идёт параллельно с TCP-сканом в отдельной горутине,
-	// чтобы не занимать слоты воркеров и не ждать своей очереди.
+	// mDNS/SSDP/NetBIOS-разведка идёт параллельно с TCP-сканом в отдельной
+	// горутине, чтобы не занимать слоты воркеров и не ждать своей очереди.
 	var discWG sync.WaitGroup
 	if s.opts.Discovery {
 		discWG.Add(1)
 		go func() {
 			defer discWG.Done()
-			for _, info := range discovery.Run(ctx) {
+			for _, info := range discovery.Run(ctx, s.opts.Targets) {
 				mac := s.arp[info.IP]
 				s.emit(ctx, model.Event{
 					Kind:   model.EventHostInfo,
@@ -98,6 +115,22 @@ func (s *Scanner) Run(ctx context.Context) {
 					Model:  info.Model,
 					Source: info.Source,
 				})
+			}
+		}()
+	}
+
+	// ICMP-ping-разведка: находит хосты, у которых нет открытых портов
+	// (ноутбук с фаерволом, телефон, принтер в спящем режиме и т.п.).
+	// Идёт параллельно TCP-скану и тоже не занимает его воркеры.
+	var pingWG sync.WaitGroup
+	if s.opts.Ping {
+		pingWG.Add(1)
+		go func() {
+			defer pingWG.Done()
+			// 800 мс — компромисс: в домашнем Wi-Fi ответ приходит за единицы
+			// миллисекунд, а ждать молчащие адреса дольше не имеет смысла.
+			for _, ip := range pingSweep(ctx, s.opts.Targets, 800*time.Millisecond) {
+				s.markAlive(ctx, ip)
 			}
 		}()
 	}
@@ -122,6 +155,7 @@ func (s *Scanner) Run(ctx context.Context) {
 
 	g.Wait()
 	discWG.Wait()
+	pingWG.Wait()
 
 	close(stopTicker)
 	tickerWG.Wait()
@@ -162,7 +196,14 @@ func (s *Scanner) probe(ctx context.Context, ip string, port int) {
 	d := net.Dialer{Timeout: s.opts.Timeout}
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return // порт закрыт или хост не ответил — это нормальный результат
+		// «Connection refused» (TCP RST) — это тоже полезный сигнал: порт
+		// закрыт, но хост жив и ответил. Так находятся Linux/macOS/Android
+		// без фаервола, который молча дропает пакеты. Windows-фаервол обычно
+		// дропает SYN, и такой хост ловит уже ICMP-ping или NetBIOS-опрос.
+		if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) {
+			s.markAlive(ctx, ip)
+		}
+		return
 	}
 	conn.Close() // для TCP-connect скана достаточно самого факта соединения
 

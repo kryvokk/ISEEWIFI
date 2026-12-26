@@ -375,8 +375,8 @@ func (m *Model) viewResults() string {
 
 	if len(devices) == 0 {
 		b.WriteString(styleDim.Render(
-			"  В сети никого не нашли: все проверенные порты закрыты,\n"+
-				"  а mDNS/SSDP не ответили. Попробуй другой список портов или проверь Wi-Fi.") + "\n")
+			"  В сети никого не нашли: проверенные порты закрыты, ping и mDNS/SSDP/NetBIOS молчат.\n"+
+				"  Попробуй другой список портов или проверь, не включена ли изоляция клиентов в Wi-Fi.") + "\n")
 	} else {
 		b.WriteString(m.renderHeaderRow() + "\n")
 
@@ -495,7 +495,14 @@ func (m *Model) detailLines(d *model.Device, width int) []string {
 
 	lines = append(lines, "")
 	if len(d.Ports) == 0 {
-		lines = append(lines, "  "+styleDim.Render("Открытых портов нет (устройство найдено через mDNS/SSDP)."))
+		msg := "Открытых портов среди проверенных нет."
+		if d.Alive {
+			msg += " Хост при этом отвечает в сети (ICMP-ping, TCP RST, mDNS/SSDP или NetBIOS) — значит, его сервисы закрыты фаерволом или работают на других портах."
+		}
+		// Переносим текст по словам под ширину экрана.
+		for _, ch := range wrapPlain(msg, w-2) {
+			lines = append(lines, "  "+styleDim.Render(ch))
+		}
 		return lines
 	}
 

@@ -18,7 +18,7 @@ import (
 var (
 	// На этих портах почти всегда HTTP — сразу шлём GET-запрос.
 	httpPorts = map[int]bool{
-		80: true, 81: true, 5000: true, 8000: true, 8080: true,
+		80: true, 81: true, 5000: true, 5357: true, 8000: true, 8080: true,
 		8888: true, 9000: true, 32400: true,
 	}
 	// На этих портах сначала TLS-рукопожатие (получаем сертификат),
@@ -27,8 +27,8 @@ var (
 	// Порты, на которых точно не стоит пробовать HTTP после пустого баннера:
 	// это экономит время (иначе каждый открытый SSH/MQTT-порт ждал бы два таймаута).
 	skipHTTPFallback = map[int]bool{
-		21: true, 22: true, 23: true, 25: true, 53: true, 110: true, 139: true,
-		143: true, 445: true, 554: true, 631: true, 1883: true, 3389: true,
+		21: true, 22: true, 23: true, 25: true, 53: true, 110: true, 135: true,
+		139: true, 143: true, 445: true, 554: true, 631: true, 1883: true, 3389: true,
 		7547: true, 9100: true,
 	}
 )

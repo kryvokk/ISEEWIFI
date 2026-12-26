@@ -38,15 +38,16 @@ import (
 func main() {
 	// --- Флаги командной строки -------------------------------------------
 	targetsFlag := flag.String("targets", "", "IP или CIDR через запятую (по умолчанию — автоопределение сети /24)")
-	portsFlag := flag.String("ports", "", "порты через запятую (по умолчанию — встроенный список из 20 портов)")
+	portsFlag := flag.String("ports", "", "порты через запятую (по умолчанию — встроенный список из 23 портов)")
 	workers := flag.Int("w", 96, "сколько TCP-проверок выполнять одновременно")
 	timeout := flag.Duration("t", 500*time.Millisecond, "таймаут одной TCP-проверки")
 	bannerTimeout := flag.Duration("banner-timeout", 1500*time.Millisecond, "таймаут получения баннера / HTTP / TLS")
 	reportPath := flag.String("o", "", "путь для JSON-отчёта (например, report.json)")
 	statePath := flag.String("state", watch.DefaultPath(), "файл истории устройств для watch-режима")
 	noTUI := flag.Bool("no-tui", false, "без интерфейса: провести скан и вывести JSON в stdout")
-	noDiscovery := flag.Bool("no-discovery", false, "отключить mDNS/SSDP-разведку")
+	noDiscovery := flag.Bool("no-discovery", false, "отключить mDNS/SSDP/NetBIOS-разведку")
 	noBanners := flag.Bool("no-banner", false, "не собирать баннеры, HTTP и TLS-сертификаты")
+	noPing := flag.Bool("no-ping", false, "не пинговать цели по ICMP")
 	noNotify := flag.Bool("no-notify", false, "не отправлять уведомление о новых устройствах")
 	flag.Parse()
 
@@ -109,6 +110,7 @@ func main() {
 		BannerTimeout: *bannerTimeout,
 		GrabBanners:   !*noBanners,
 		Discovery:     !*noDiscovery,
+		Ping:          !*noPing,
 	}
 
 	// runScan — единая точка запуска скана для TUI и для -no-tui.

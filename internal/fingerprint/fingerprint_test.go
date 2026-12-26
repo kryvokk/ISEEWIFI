@@ -48,6 +48,16 @@ func TestGuessType(t *testing.T) {
 			want: "IoT",
 		},
 		{
+			name: "Windows-ноутбук по имени NetBIOS",
+			dev:  model.Device{Hostname: "LAPTOP-7F3K2Q", Alive: true},
+			want: "Windows-ПК",
+		},
+		{
+			name: "живой хост без известных сервисов",
+			dev:  model.Device{Alive: true},
+			want: "хост в сети",
+		},
+		{
 			name: "пустое устройство",
 			dev:  model.Device{},
 			want: "?",

@@ -20,8 +20,11 @@ const (
 	// EventPortInfo — получена дополнительная информация о порте
 	// (баннер, TLS-сертификат, заголовок HTTP-страницы).
 	EventPortInfo
-	// EventHostInfo — имя устройства, полученное через mDNS или SSDP.
+	// EventHostInfo — имя устройства, полученное через mDNS, SSDP или NetBIOS.
 	EventHostInfo
+	// EventHostAlive — хост вообще отвечает в сети, даже если открытых портов
+	// среди проверенных нет: ответил на ICMP-ping или прислал TCP RST.
+	EventHostAlive
 	// EventProgress — прогресс сканирования (сколько проверок выполнено).
 	EventProgress
 )
@@ -41,9 +44,9 @@ type Event struct {
 	Title  string // <title> HTTP-страницы (может стать именем устройства)
 	Cert   string // краткая информация о TLS-сертификате
 
-	Name   string // имя устройства (mDNS/SSDP)
+	Name   string // имя устройства (mDNS/SSDP/NetBIOS)
 	Model  string // модель устройства (SSDP modelName / mDNS TXT)
-	Source string // откуда пришло имя: "mDNS" или "SSDP"
+	Source string // откуда пришло имя: "mDNS", "SSDP" или "NetBIOS"
 
 	Done  int // для EventProgress: сколько проверок завершено
 	Total int // для EventProgress: сколько всего проверок
@@ -63,11 +66,11 @@ type Device struct {
 	MAC        string `json:"mac,omitempty"`
 	Vendor     string `json:"vendor,omitempty"`
 	Hostname   string `json:"hostname,omitempty"`
-	NameSource string `json:"name_source,omitempty"` // mDNS / SSDP / HTTP
+	NameSource string `json:"name_source,omitempty"` // mDNS / SSDP / NetBIOS / HTTP
 	Model      string `json:"model,omitempty"`
 	Type       string `json:"type,omitempty"` // эвристический тип устройства
 	IsNew      bool   `json:"is_new,omitempty"`
-	Alive      bool   `json:"alive"` // есть ли хотя бы один открытый порт
+	Alive      bool   `json:"alive"` // хост отвечает (есть открытый порт, ICMP, TCP RST или mDNS/SSDP/NetBIOS)
 	Ports      []Port `json:"ports,omitempty"`
 }
 
@@ -130,8 +133,18 @@ func (s *Store) Apply(ev Event) {
 			d.NameSource = "HTTP"
 		}
 
+	case EventHostAlive:
+		// Хост ответил на ping или TCP RST, но открытых портов пока нет.
+		d := s.device(ev.IP)
+		d.Alive = true
+		if ev.MAC != "" {
+			d.MAC = ev.MAC
+		}
+
 	case EventHostInfo:
 		d := s.device(ev.IP)
+		// Раз про устройство кто-то рассказал (mDNS/SSDP/NetBIOS), оно точно в сети.
+		d.Alive = true
 		if ev.MAC != "" {
 			d.MAC = ev.MAC
 		}

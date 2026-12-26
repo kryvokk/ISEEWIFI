@@ -1,10 +1,11 @@
-// Пакет discovery ищет устройства и их имена через multicast-протоколы:
-// mDNS (Bonjour/Avahi — его используют Apple, Google Cast, принтеры, NAS)
-// и SSDP (UPnP — умные телевизоры, роутеры, медиаплееры).
+// Пакет discovery ищет устройства и их имена через протоколы обнаружения:
+// mDNS (Bonjour/Avahi — его используют Apple, Google Cast, принтеры, NAS),
+// SSDP (UPnP — умные телевизоры, роутеры, медиаплееры) и NetBIOS (NBNS —
+// имена Windows/Samba-компьютеров).
 //
-// Оба протокола работают поверх UDP и не требуют root.
-// Если Android режет multicast, функции просто вернут пустой список —
-// это не ошибка, сканер продолжит работать.
+// Все протоколы работают поверх UDP и не требуют root.
+// Если Android режет multicast или фаервол хоста молчит, функции просто
+// вернут пустой список — это не ошибка, сканер продолжит работать.
 package discovery
 
 import (
@@ -63,21 +64,38 @@ var mdnsServices = []string{
 	"_ftp._tcp.local.",
 }
 
-// Run запускает mDNS- и SSDP-разведку параллельно и возвращает
+// sourceRank задаёт приоритет источника имени при слиянии:
+// mDNS даёт человеческие имена («Living Room TV»), NetBIOS — имя компьютера
+// (DESKTOP-XXX), SSDP чаще отдаёт обобщённое имя или модель.
+func sourceRank(source string) int {
+	switch source {
+	case "mDNS":
+		return 3
+	case "NetBIOS":
+		return 2
+	case "SSDP":
+		return 1
+	default:
+		return 0
+	}
+}
+
+// Run запускает mDNS-, SSDP- и NetBIOS-разведку параллельно и возвращает
 // объединённый результат. Общее время — примерно max(таймаутов),
-// а не их сумма.
-func Run(ctx context.Context) []Info {
-	ch := make(chan []Info, 2)
+// а не их сумма. targets нужны для NetBIOS: опрос идёт unicast'ом по каждому IP.
+func Run(ctx context.Context, targets []string) []Info {
+	ch := make(chan []Info, 3)
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() { defer wg.Done(); ch <- runMDNS(ctx) }()
 	go func() { defer wg.Done(); ch <- runSSDP(ctx) }()
+	go func() { defer wg.Done(); ch <- runNBNS(ctx, targets) }()
 	wg.Wait()
 	close(ch)
 
-	// Объединяем по IP. Если про один IP узнали оба протокола,
-	// предпочитаем mDNS: там имена обычно человеческие («Living Room TV»),
-	// а SSDP чаще отдаёт «Linux/3.14 UPnP/1.0 ...».
+	// Объединяем по IP. Если про один IP узнали несколько протоколов,
+	// имя берём из более приоритетного источника, а модель — из любого,
+	// где она есть.
 	merged := make(map[string]Info)
 	var order []string
 	for res := range ch {
@@ -88,18 +106,19 @@ func Run(ctx context.Context) []Info {
 				order = append(order, info.IP)
 				continue
 			}
-			if prev.Source != "mDNS" && info.Source == "mDNS" {
-				if info.Model == "" {
-					info.Model = prev.Model
-				}
-				if info.Name == "" {
-					info.Name = prev.Name
-				}
-				merged[info.IP] = info
-			} else if prev.Model == "" && info.Model != "" {
-				prev.Model = info.Model
-				merged[info.IP] = prev
+			// Модель не теряем: если у нового источника её нет — берём старую.
+			if info.Model == "" {
+				info.Model = prev.Model
 			}
+			if info.Name == "" {
+				info.Name = prev.Name
+				info.Source = prev.Source
+			}
+			if sourceRank(prev.Source) > sourceRank(info.Source) && prev.Name != "" {
+				info.Name = prev.Name
+				info.Source = prev.Source
+			}
+			merged[info.IP] = info
 		}
 	}
 

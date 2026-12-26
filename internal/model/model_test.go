@@ -52,3 +52,27 @@ func TestStoreApply(t *testing.T) {
 		t.Errorf("Reset не очистил хранилище")
 	}
 }
+
+// TestStoreHostAlive проверяет, что хост без открытых портов (ответил на ping
+// или TCP RST) попадает в список устройств с Alive=true, а HostInfo тоже
+// помечает устройство живым.
+func TestStoreHostAlive(t *testing.T) {
+	s := NewStore()
+	s.Apply(Event{Kind: EventHostAlive, IP: "192.168.0.92", MAC: "AA:BB:CC:DD:EE:FF"})
+	d := s.Devices["192.168.0.92"]
+	if d == nil {
+		t.Fatal("хост без портов не попал в хранилище")
+	}
+	if !d.Alive || d.MAC != "AA:BB:CC:DD:EE:FF" {
+		t.Errorf("Alive=%v MAC=%q", d.Alive, d.MAC)
+	}
+	if len(d.Ports) != 0 {
+		t.Errorf("портов быть не должно: %+v", d.Ports)
+	}
+
+	s.Apply(Event{Kind: EventHostInfo, IP: "192.168.0.50", Name: "LAPTOP", Source: "NetBIOS"})
+	info := s.Devices["192.168.0.50"]
+	if info == nil || !info.Alive || info.Hostname != "LAPTOP" || info.NameSource != "NetBIOS" {
+		t.Errorf("HostInfo применился неверно: %+v", info)
+	}
+}

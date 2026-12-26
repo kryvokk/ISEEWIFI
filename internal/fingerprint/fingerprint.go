@@ -85,6 +85,7 @@ func GuessType(d *model.Device) string {
 	}
 	text := strings.ToLower(sb.String())
 	vendor := strings.ToLower(d.Vendor)
+	host := strings.ToUpper(d.Hostname)
 
 	switch {
 	// 1. Камеры: RTSP-поток (554) или характерные баннеры/вендоры.
@@ -103,8 +104,9 @@ func GuessType(d *model.Device) string {
 	case ports[1883] || ports[8883] || containsAny(vendor, "espressif", "tuya", "sonoff", "shelly", "itead"):
 		return "IoT"
 
-	// 5. Windows-ПК: RDP (3389).
-	case ports[3389]:
+	// 5. Windows-ПК: RDP (3389) или типичное имя компьютера Windows,
+	// полученное через NetBIOS/mDNS (например, DESKTOP-ABC123, LAPTOP-1A2B3C).
+	case ports[3389] || strings.HasPrefix(host, "DESKTOP-") || strings.HasPrefix(host, "LAPTOP-"):
 		return "Windows-ПК"
 
 	// 6. Роутеры и сетевое оборудование: по вендору.
@@ -141,6 +143,12 @@ func GuessType(d *model.Device) string {
 	// 12. Похоже просто на веб-интерфейс.
 	case ports[80] || ports[443] || ports[8080] || ports[8443]:
 		return "веб-интерфейс"
+	}
+
+	// 13. Хост точно ответил (ping / TCP RST / mDNS / SSDP / NetBIOS),
+	// но характерных сервисов не видно — честно называем его «хост в сети».
+	if d.Alive {
+		return "хост в сети"
 	}
 	return "?"
 }
